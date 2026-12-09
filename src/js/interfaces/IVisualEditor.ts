@@ -46,15 +46,6 @@ export interface IEditorValidationIssue {
   targetText: string
 }
 
-export interface IVisualEditorDraft {
-  id: number
-  text: string
-  language: string
-  status: number
-  origin: number
-  validationIssues: IEditorValidationIssue[]
-}
-
 interface IEditorTranslation extends IEditorText {
   id: number
   origin: number

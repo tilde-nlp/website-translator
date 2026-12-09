@@ -1007,7 +1007,8 @@ async function Initialize () {
       (event:MouseEvent | KeyboardEvent) => visualEditor?.select(event)
     )
     visualEditor = new VisualEditor(pluginOptions, domTranslator, language =>
-      translationHelper.refreshExclusions(language, allTranslations, availableLocales)
+      translationHelper.refreshExclusions(language, allTranslations, availableLocales),
+    () => translationCache.clear()
     )
     const editorLanguage = editorCode !== null ? await visualEditor.activate(editorCode) : null
     translationHelper = new AsyncTranslator(

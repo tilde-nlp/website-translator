@@ -51,6 +51,16 @@ const draftDetails = (id:number, text:string, draftId = 71002) => ({
   }
 })
 
+const confirmedDetails = (id:number, text:string) => ({
+  ...details(id),
+  status: 1,
+  acceptedTranslation: {
+    id: id + 100,
+    text,
+    validationIssues: []
+  }
+})
+
 async function settle () {
   await Promise.resolve()
   await Promise.resolve()
@@ -83,7 +93,8 @@ function harness () {
     }
   )
   const refreshTranslations = jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined)
-  const editor = new VisualEditor(options, translator, refreshTranslations)
+  const onConfirmed = jest.fn()
+  const editor = new VisualEditor(options, translator, refreshTranslations, onConfirmed)
   const ranges:TranslationTextRange[] = []
   const translate = (translationFor?:(range:TranslationTextRange) => string) => {
     translator.prepareDOM('lv', items => ranges.push(...items))
@@ -95,6 +106,7 @@ function harness () {
   return {
     editor,
     refreshTranslations,
+    onConfirmed,
     translator,
     translate,
     get selection () {
@@ -189,7 +201,7 @@ describe('Visual editor hover and selection', () => {
   })
 
   function input (text:string) {
-    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]')
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]')
     field.value = text
     field.dispatchEvent(new Event('input', { bubbles: true }))
     return field
@@ -287,7 +299,7 @@ describe('Visual editor hover and selection', () => {
     )
     expect(current.refreshTranslations).toHaveBeenCalledWith('lv')
     expect(document.querySelector('[aria-label="Excluded texts"]').textContent).toContain('Original 1')
-    expect(document.querySelector('textarea[aria-label="Draft translation"]')).toBeNull()
+    expect(document.querySelector('textarea[aria-label="Edit translation"]')).toBeNull()
     expect(document.querySelector('[data-wt-editor-highlight="selected"]')).toBeNull()
   })
 
@@ -425,7 +437,7 @@ describe('Visual editor hover and selection', () => {
     })
     wrapper('one').click()
     await current.selection
-    expect(document.querySelector('textarea[aria-label="Draft translation"]')).toBeNull()
+    expect(document.querySelector('textarea[aria-label="Edit translation"]')).toBeNull()
     expect(get).not.toHaveBeenCalled()
     expect(document.querySelector('[data-wt-editor-highlight]')).toBeNull()
   })
@@ -673,28 +685,29 @@ describe('Visual editor hover and selection', () => {
     const field = input('')
     expect(field.maxLength).toBe(5000)
     expect(action('save').disabled).toBe(true)
-    expect(await current.editor.saveDraft()).toBe(false)
+    expect(await current.editor.saveConfirmed()).toBe(false)
     expect(document.querySelector('.website-translator-visual-editor').textContent).toContain('non-blank')
     input('x'.repeat(5000))
     expect(action('save').disabled).toBe(false)
     input('x'.repeat(5001))
     expect(field.value.length).toBe(5001)
     expect(action('save').disabled).toBe(true)
-    expect(await current.editor.saveDraft()).toBe(false)
+    expect(await current.editor.saveConfirmed()).toBe(false)
     expect(post).toHaveBeenCalledTimes(1)
     input('Corrected text')
     expect(action('save').disabled).toBe(false)
   })
 
-  it('saves through the button, refreshes details, and retains source IDs across subsequent draft saves', async () => {
+  it('confirms through the button with 204, refreshes accepted details, and retains source IDs across saves', async () => {
     await current.editor.activate('code')
     current.translate()
     wrapper('one').click()
     await current.selection
     input('Edited translation')
-    post.mockResolvedValueOnce({ data: savedDraft('Edited translation') })
-    const refreshed = draftDetails(1, 'Edited translation')
-    refreshed.draftTranslation.validationIssues = [{
+    expect(action('save').textContent).toBe('Save and confirm')
+    post.mockResolvedValueOnce({ status: 204 })
+    const refreshed = confirmedDetails(1, 'Edited translation')
+    refreshed.acceptedTranslation.validationIssues = [{
       ruleCode: 'quality',
       severity: 'Warning',
       message: '<Review this text>',
@@ -703,24 +716,25 @@ describe('Visual editor hover and selection', () => {
     }]
     get.mockResolvedValueOnce({ data: refreshed })
     action('save').click()
-    expect(await current.editor.saveDraft()).toBe(true)
+    expect(await current.editor.saveConfirmed()).toBe(true)
     expect(post).toHaveBeenCalledTimes(2)
-    expect(post.mock.calls[1][0]).toContain('/segments/1/draft')
+    expect(post.mock.calls[1][0]).toContain('/segments/1/confirmed')
     expect(post.mock.calls[1][1]).toEqual({ text: 'Edited translation' })
     expect(get.mock.calls[1][0]).toContain('/segments/1')
-    expect(document.querySelector('.website-translator-visual-editor').textContent).toContain('not published')
+    expect(document.querySelector('.website-translator-visual-editor').textContent).toContain('Translation saved and confirmed.')
     expect(document.querySelector('.website-translator-visual-editor').textContent).toContain('<Review this text>')
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Edited translation')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Edited translation')
     expect(current.translator.selectSegmentInformation(wrapper('one')).segmentId).toBe(1)
     input('Second edit')
-    post.mockResolvedValueOnce({ data: savedDraft('Second edit', 71003) })
-    get.mockResolvedValueOnce({ data: draftDetails(1, 'Second edit', 71003) })
-    expect(await current.editor.saveDraft()).toBe(true)
-    expect(post.mock.calls[2][0]).toContain('/segments/1/draft')
+    post.mockResolvedValueOnce({ status: 204 })
+    get.mockResolvedValueOnce({ data: confirmedDetails(1, 'Second edit') })
+    expect(await current.editor.saveConfirmed()).toBe(true)
+    expect(post.mock.calls[2][0]).toContain('/segments/1/confirmed')
     expect(get.mock.calls[2][0]).toContain('/segments/1')
     expect(document.getElementById('one').textContent).toBe('Second edit')
     current.editor.end('Closed')
-    expect(document.getElementById('one').textContent).toBe('Identical translation')
+    expect(document.getElementById('one').textContent).toBe('Second edit')
+    expect(current.onConfirmed).toHaveBeenCalledTimes(2)
   })
 
   it.each([400, 404, 409, 429])('keeps unsaved edits and their preview after save failure HTTP %s', async status => {
@@ -736,7 +750,7 @@ describe('Visual editor hover and selection', () => {
         data: null
       }
     })
-    expect(await current.editor.saveDraft()).toBe(false)
+    expect(await current.editor.saveConfirmed()).toBe(false)
     expect(field.value).toBe('Unsaved text')
     expect(field.disabled).toBe(false)
     expect(document.getElementById('one').textContent).toBe('Unsaved text')
@@ -754,7 +768,7 @@ describe('Visual editor hover and selection', () => {
     input('Keep this text')
     jest.spyOn(axios, 'isAxiosError').mockReturnValueOnce(true)
     post.mockRejectedValueOnce({ response: { status } })
-    expect(await current.editor.saveDraft()).toBe(false)
+    expect(await current.editor.saveConfirmed()).toBe(false)
     expect(current.editor.enabled).toBe(false)
     const preserved = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Unsaved translation"]')
     expect(preserved.value).toBe('Keep this text')
@@ -774,21 +788,45 @@ describe('Visual editor hover and selection', () => {
     expect(current.editor.enabled).toBe(false)
     expect(document.getElementById('one').textContent).toBe('Identical translation')
     expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Unsaved translation"]').value).toBe('Unsaved before expiration')
-    expect(await current.editor.saveDraft()).toBe(false)
+    expect(await current.editor.saveConfirmed()).toBe(false)
     expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('discards edits without saving and restores the accepted page content', async () => {
     await current.editor.activate('code')
     current.translate()
+    get.mockResolvedValueOnce({ data: confirmedDetails(1, 'Accepted 1') })
     wrapper('one').click()
     await current.selection
     input('Discard this')
     action('discard').click()
     expect(document.getElementById('one').textContent).toBe('Identical translation')
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Accepted 1')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Accepted 1')
     expect(action('save').disabled).toBe(true)
     expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirms an existing unedited draft and retains the confirmation after discarding later edits', async () => {
+    await current.editor.activate('code')
+    current.translate()
+    get.mockResolvedValueOnce({ data: draftDetails(1, 'Existing draft') })
+    wrapper('one').click()
+    await current.selection
+    expect(action('save').disabled).toBe(false)
+    post.mockResolvedValueOnce({ status: 204 })
+    get.mockResolvedValueOnce({ data: confirmedDetails(1, 'Confirmed server text') })
+
+    expect(await current.editor.saveConfirmed()).toBe(true)
+    expect(post.mock.calls[1][1]).toEqual({ text: 'Existing draft' })
+    expect(current.translator.selectSegmentInformation(wrapper('one')).translatedHTML).toBe('Confirmed server text')
+    expect(action('save').disabled).toBe(true)
+    expect(await current.editor.saveConfirmed()).toBe(true)
+    expect(post).toHaveBeenCalledTimes(2)
+    input('Discard later edit')
+    action('discard').click()
+    expect(document.getElementById('one').textContent).toBe('Confirmed server text')
+    current.editor.clearSelection()
+    expect(document.getElementById('one').textContent).toBe('Confirmed server text')
   })
 
   it('previews an existing draft only while selected and returns to it when new edits are discarded', async () => {
@@ -804,7 +842,7 @@ describe('Visual editor hover and selection', () => {
     wrapper('two').click()
     await current.selection
     expect(document.getElementById('one').textContent).toBe('Identical translation')
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Accepted 2')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Accepted 2')
   })
 
   it('allows cancelling a segment change without losing unsaved text or fetching the new segment', async () => {
@@ -817,7 +855,7 @@ describe('Visual editor hover and selection', () => {
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     action('confirm-cancel').click()
     await current.selection
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Unsaved revision')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Unsaved revision')
     expect(document.getElementById('one').textContent).toBe('Unsaved revision')
     expect(get).toHaveBeenCalledTimes(1)
   })
@@ -832,7 +870,7 @@ describe('Visual editor hover and selection', () => {
     action('confirm-discard').click()
     await current.selection
     expect(document.getElementById('one').textContent).toBe('Identical translation')
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Accepted 2')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Accepted 2')
     expect(post).toHaveBeenCalledTimes(1)
   })
 
@@ -842,16 +880,16 @@ describe('Visual editor hover and selection', () => {
     wrapper('one').click()
     await current.selection
     input('Save before selection')
-    post.mockResolvedValueOnce({ data: savedDraft('Save before selection') })
-    get.mockResolvedValueOnce({ data: draftDetails(1, 'Save before selection') })
+    post.mockResolvedValueOnce({ status: 204 })
+    get.mockResolvedValueOnce({ data: confirmedDetails(1, 'Save before selection') })
     wrapper('two').click()
     action('confirm-save').click()
     await current.selection
     expect(get.mock.calls.map(call => call[0])).toEqual([
       expect.stringContaining('/segments/1'), expect.stringContaining('/segments/1'), expect.stringContaining('/segments/2')
     ])
-    expect(document.getElementById('one').textContent).toBe('Identical translation')
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Accepted 2')
+    expect(document.getElementById('one').textContent).toBe('Save before selection')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Accepted 2')
   })
 
   it('keeps the original selection when saving from the unsaved-changes prompt fails', async () => {
@@ -865,7 +903,7 @@ describe('Visual editor hover and selection', () => {
     action('confirm-save').click()
     await current.selection
     expect(get).toHaveBeenCalledTimes(1)
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Keep after failed transition')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Keep after failed transition')
     expect(document.getElementById('one').textContent).toBe('Keep after failed transition')
   })
 
@@ -882,7 +920,7 @@ describe('Visual editor hover and selection', () => {
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     action('confirm-discard').click()
     await cleared
-    expect(document.querySelector('textarea[aria-label="Draft translation"]')).toBeNull()
+    expect(document.querySelector('textarea[aria-label="Edit translation"]')).toBeNull()
     expect(document.getElementById('one').textContent).toBe('Identical translation')
   })
 
@@ -921,17 +959,37 @@ describe('Visual editor hover and selection', () => {
     wrapper('one').click()
     await current.selection
     input('Saved despite refresh failure')
-    post.mockResolvedValueOnce({ data: savedDraft('Saved despite refresh failure') })
+    post.mockResolvedValueOnce({ status: 204 })
     get.mockRejectedValueOnce(new Error('Refresh unavailable'))
-    expect(await current.editor.saveDraft()).toBe(false)
+    expect(await current.editor.saveConfirmed()).toBe(false)
     expect(action('save').textContent).toBe('Refresh details')
     expect(action('save').disabled).toBe(false)
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').value).toBe('Saved despite refresh failure')
-    get.mockResolvedValueOnce({ data: draftDetails(1, 'Saved despite refresh failure') })
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').value).toBe('Saved despite refresh failure')
+    expect(document.querySelector('.website-translator-visual-editor').textContent).toContain('Translation confirmed, but details could not be refreshed')
+    expect(current.onConfirmed).toHaveBeenCalledTimes(1)
+    get.mockResolvedValueOnce({ data: confirmedDetails(1, 'Saved despite refresh failure') })
     action('save').click()
-    expect(await current.editor.saveDraft()).toBe(true)
+    expect(await current.editor.saveConfirmed()).toBe(true)
     expect(post).toHaveBeenCalledTimes(2)
     expect(get.mock.calls[2][0]).toContain('/segments/1')
+  })
+
+  it('retries only reads when refreshed details do not yet contain a confirmed translation', async () => {
+    await current.editor.activate('code')
+    current.translate()
+    wrapper('one').click()
+    await current.selection
+    input('Confirmed text')
+    post.mockResolvedValueOnce({ status: 204 })
+    get.mockResolvedValueOnce({ data: draftDetails(1, 'Stale draft') })
+    expect(await current.editor.saveConfirmed()).toBe(false)
+    expect(action('save').textContent).toBe('Refresh details')
+    expect(document.getElementById('one').textContent).toBe('Confirmed text')
+    get.mockResolvedValueOnce({ data: confirmedDetails(1, 'Confirmed text') })
+    expect(await current.editor.saveConfirmed()).toBe(true)
+    expect(post).toHaveBeenCalledTimes(2)
+    current.editor.end('Closed')
+    expect(document.getElementById('one').textContent).toBe('Confirmed text')
   })
 
   it('serializes saves and ignores a late save response after the session ends', async () => {
@@ -944,11 +1002,11 @@ describe('Visual editor hover and selection', () => {
     post.mockImplementationOnce(() => new Promise(resolve => {
       resolveSave = resolve
     }))
-    const pending = current.editor.saveDraft()
-    expect(current.editor.saveDraft()).toBe(pending)
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]').disabled).toBe(true)
+    const pending = current.editor.saveConfirmed()
+    expect(current.editor.saveConfirmed()).toBe(pending)
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit translation"]').disabled).toBe(true)
     current.editor.end('Session ended')
-    resolveSave({ data: savedDraft('Pending save') })
+    resolveSave({ status: 204 })
     expect(await pending).toBe(false)
     expect(document.getElementById('one').textContent).toBe('Identical translation')
     expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Unsaved translation"]').value).toBe('Pending save')
@@ -1007,13 +1065,46 @@ describe('Visual editor hover and selection', () => {
     ]) {
       input(invalid)
       expect(action('save').disabled).toBe(true)
-      expect(await current.editor.saveDraft()).toBe(false)
+      expect(await current.editor.saveConfirmed()).toBe(false)
       expect(document.getElementById('one').textContent).toBe('Greetings friend!')
     }
     expect(document.querySelector('.website-translator-visual-editor').textContent).toContain('original <g> and <x> markers')
     current.editor.end('Closed')
     expect(document.getElementById('one').textContent).toBe('Hello world!')
     expect(document.querySelector('strong')).toBe(strong)
+  })
+
+  it('retains confirmed inline markup and handlers after discarding a subsequent edit and closing', async () => {
+    document.body.innerHTML = '<p id="one">Hello <strong style="display:inline">world</strong>!</p>'
+    const strong = document.querySelector('strong')
+    const click = jest.fn()
+    strong.addEventListener('click', click)
+    jest.spyOn(strong, 'getBoundingClientRect').mockReturnValue({
+      ...rect,
+      x: rect.left,
+      y: rect.top,
+      right: rect.left + rect.width,
+      bottom: rect.top + rect.height,
+      toJSON: () => ({})
+    })
+    await current.editor.activate('code')
+    current.translate(range => range.html)
+    wrapper('one').click()
+    await current.selection
+    const id = strong.getAttribute('TMT-WTW-ID')
+    const confirmed = `Greetings <g id="${id}">friend</g>!`
+    input(confirmed)
+    post.mockResolvedValueOnce({ status: 204 })
+    get.mockResolvedValueOnce({ data: confirmedDetails(1, confirmed) })
+    expect(await current.editor.saveConfirmed()).toBe(true)
+    input(`Another <g id="${id}">edit</g>!`)
+    action('discard').click()
+    expect(document.getElementById('one').textContent).toBe('Greetings friend!')
+    current.editor.end('Closed')
+    expect(document.getElementById('one').textContent).toBe('Greetings friend!')
+    expect(document.querySelector('strong')).toBe(strong)
+    strong.click()
+    expect(click).toHaveBeenCalledTimes(1)
   })
 
   it('does not overwrite host components or following content if the inline structure changes while editing', async () => {
@@ -1040,7 +1131,7 @@ describe('Visual editor hover and selection', () => {
     const followingContent = document.getElementById('two').textContent
     input(`Keep unsaved <g id="${id}">revision</g>!`)
     expect(action('save').disabled).toBe(true)
-    expect(await current.editor.saveDraft()).toBe(false)
+    expect(await current.editor.saveConfirmed()).toBe(false)
     expect(document.getElementById('one').textContent).toBe(changedContent)
     expect(document.getElementById('two').textContent).toBe(followingContent)
     current.editor.end('Session ended')

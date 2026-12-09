@@ -1,5 +1,5 @@
 import { IEditorValidationIssue, IVisualEditorDetails } from '../interfaces/IVisualEditor'
-import { MAX_VISUAL_EDITOR_DRAFT_LENGTH } from '../services/VisualEditorService'
+import { MAX_VISUAL_EDITOR_TRANSLATION_LENGTH } from '../services/VisualEditorService'
 import { IExcludedText } from '../services/SegmentExclusions'
 
 interface PanelActions {
@@ -15,6 +15,7 @@ interface PanelActions {
 export interface DraftPanelState {
   text:string
   dirty:boolean
+  canConfirm:boolean
   saving:boolean
   error:string | null
   refreshOnly:boolean
@@ -135,16 +136,16 @@ export class VisualEditorPanel {
     const statuses = ['Draft', 'Confirmed', 'In review', 'Issue reported', 'Machine translation']
     this.addDetail('Status', statuses[segment.status] || `Unknown (${segment.status})`)
     const label = document.createElement('label')
-    label.textContent = 'Edit translation (unpublished draft)'
+    label.textContent = 'Edit translation'
     this.draftInput = document.createElement('textarea')
     this.draftInput.rows = 4
-    this.draftInput.maxLength = MAX_VISUAL_EDITOR_DRAFT_LENGTH
+    this.draftInput.maxLength = MAX_VISUAL_EDITOR_TRANSLATION_LENGTH
     this.draftInput.value = text
-    this.draftInput.setAttribute('aria-label', 'Draft translation')
+    this.draftInput.setAttribute('aria-label', 'Edit translation')
     this.draftInput.addEventListener('input', () => this.actions.edit(this.draftInput.value))
     label.appendChild(this.draftInput)
     const help = document.createElement('p')
-    help.textContent = 'Changes preview immediately on this page only. Keep any <g> and <x> markers, their IDs, and nesting.'
+    help.textContent = 'Unsaved changes preview on this page only. Saving confirms the translation immediately. Keep any <g> and <x> markers, their IDs, and nesting.'
     this.draftCount = document.createElement('small')
     this.draftMessage = document.createElement('p')
     this.draftMessage.setAttribute('role', 'alert')
@@ -178,12 +179,12 @@ export class VisualEditorPanel {
     if (!this.draftInput) return
     if (this.draftInput.value !== state.text) this.draftInput.value = state.text
     this.draftInput.disabled = state.saving || !this.isEnabled()
-    this.saveButton.textContent = state.saving ? 'Saving...' : state.refreshOnly ? 'Refresh details' : 'Save draft'
-    this.saveButton.disabled = state.saving || !!state.error || (!state.dirty && !state.refreshOnly) || !this.isEnabled()
+    this.saveButton.textContent = state.saving ? 'Saving...' : state.refreshOnly ? 'Refresh details' : 'Save and confirm'
+    this.saveButton.disabled = state.saving || !!state.error || (!state.canConfirm && !state.refreshOnly) || !this.isEnabled()
     this.discardButton.disabled = state.saving || !state.dirty || !this.isEnabled()
     this.excludeButton.disabled = state.saving || !this.isEnabled()
     this.draftMessage.textContent = state.error || ''
-    this.draftCount.textContent = `${state.text.length} / ${MAX_VISUAL_EDITOR_DRAFT_LENGTH} characters`
+    this.draftCount.textContent = `${state.text.length} / ${MAX_VISUAL_EDITOR_TRANSLATION_LENGTH} characters`
     this.draftIssues.textContent = ''
     state.issues.forEach(issue => {
       const text = document.createElement('p')
@@ -238,7 +239,7 @@ export class VisualEditorPanel {
     dialog.setAttribute('role', 'alertdialog')
     dialog.setAttribute('aria-label', 'Unsaved translation changes')
     const message = document.createElement('p')
-    message.textContent = 'Save or discard your unsaved translation before continuing?'
+    message.textContent = 'Save and confirm or discard your unsaved translation before continuing?'
     dialog.appendChild(message)
     let resolveDecision:(decision:UnsavedDecision) => void
     const promise = new Promise<UnsavedDecision>(resolve => {
@@ -253,7 +254,7 @@ export class VisualEditorPanel {
     const choices:Array<{ value:UnsavedDecision; label:string }> = [
       {
         value: 'save',
-        label: 'Save draft and continue'
+        label: 'Save, confirm, and continue'
       },
       {
         value: 'discard',

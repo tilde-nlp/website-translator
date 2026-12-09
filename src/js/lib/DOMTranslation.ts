@@ -38,6 +38,7 @@ const PREFETCH_VIEWPORTS_AHEAD = 3
 export interface VisualEditorPreview {
   element:HTMLElement
   update:(text:string) => void
+  confirm:(text:string) => void
   restore:() => void
 }
 
@@ -366,7 +367,7 @@ class DOMTranslation {
         this.replaceTextContent(start, target.firstChild, true, false)
       })
     }
-    return {
+    const preview:VisualEditorPreview = {
       element: start,
       update: (text:string) => {
         if (!this.visualEditorEnabled || !start.isConnected || !end.isConnected ||
@@ -396,6 +397,12 @@ class DOMTranslation {
         changed = true
         apply(target)
       },
+      confirm: (text:string) => {
+        preview.update(text)
+        acceptedMarkup = expectedTags.length > 0 ? text : this.serializeTextToXML(text)
+        record.translation = text
+        changed = false
+      },
       restore: () => {
         if (!changed || !start.isConnected || !end.isConnected || this.translatedSegments?.get(start) !== record) return
         if (!structureMatches()) throw new Error('The page changed the edited segment structure.')
@@ -403,6 +410,7 @@ class DOMTranslation {
         changed = false
       }
     }
+    return preview
   }
 
   private configureEditorWrapper (wrapper:HTMLElement) {

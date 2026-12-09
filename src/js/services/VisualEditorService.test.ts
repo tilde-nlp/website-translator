@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals'
 import axios from 'axios'
 import { pluginOptions } from '../models/PluginOptions'
-import { IVisualEditorDraft, IVisualEditorSegment } from '../interfaces/IVisualEditor'
+import { IVisualEditorSegment } from '../interfaces/IVisualEditor'
 import { consumeVisualEditorCode, VisualEditorService } from './VisualEditorService'
 
 jest.mock('axios')
@@ -44,17 +44,6 @@ function page (ids:number[], nextFrom:number | null = null) {
     segments: ids.map(segment),
     hasMore: nextFrom !== null,
     nextFrom
-  }
-}
-
-function draft (text = 'Edited translation'):IVisualEditorDraft {
-  return {
-    id: 71002,
-    text,
-    language: 'LV',
-    status: 0,
-    origin: 1,
-    validationIssues: []
   }
 }
 
@@ -652,13 +641,16 @@ describe('VisualEditorService', () => {
     await expect(service().exchange('code')).rejects.toThrow('another page')
   })
 
-  it('saves an unpublished draft with only text, the source segment ID, and editor credentials', async () => {
+  it('confirms with only text, the source segment ID, and editor credentials and accepts 204', async () => {
     const client = service(true)
     await client.exchange('code')
-    post.mockResolvedValueOnce({ data: draft() })
-    await expect(client.saveDraft(12001, 'Edited translation')).resolves.toEqual(draft())
+    post.mockResolvedValueOnce({
+      status: 204,
+      data: ''
+    })
+    await expect(client.saveConfirmed(12001, 'Edited translation')).resolves.toBeUndefined()
     expect(post.mock.calls[1]).toEqual([
-      'https://local.example/translate/website/website-1/visual-editor/segments/12001/draft',
+      'https://local.example/translate/website/website-1/visual-editor/segments/12001/confirmed',
       { text: 'Edited translation' },
       {
         cancelToken: expect.anything(),
@@ -668,100 +660,55 @@ describe('VisualEditorService', () => {
     expect(get).not.toHaveBeenCalled()
   })
 
-  it.each(['', ' ', '\n\t', 'x'.repeat(5001)])('rejects invalid draft text of length %s before sending it', async text => {
+  it.each(['', ' ', '\n\t', 'x'.repeat(5001)])('rejects invalid confirmation text of length %s before sending it', async text => {
     const client = service()
     await client.exchange('code')
-    await expect(client.saveDraft(12001, text)).rejects.toThrow()
+    await expect(client.saveConfirmed(12001, text)).rejects.toThrow()
     expect(post).toHaveBeenCalledTimes(1)
   })
 
-  it('accepts the maximum draft length and machine origin without changing the returned record ID', async () => {
+  it('accepts the maximum translation length without a response payload', async () => {
     const client = service()
     await client.exchange('code')
     const text = 'x'.repeat(5000)
-    post.mockResolvedValueOnce({
-      data: {
-        ...draft(text),
-        origin: 0
-      }
-    })
-    await expect(client.saveDraft(12001, text)).resolves.toMatchObject({
-      id: 71002,
-      origin: 0,
-      text
-    })
+    post.mockResolvedValueOnce({ status: 204 })
+    await expect(client.saveConfirmed(12001, text)).resolves.toBeUndefined()
+    expect(post.mock.calls[1][1]).toEqual({ text })
   })
 
   it.each([0, -1, 1.5])('rejects invalid source segment ID %s before saving', async segmentId => {
     const client = service()
     await client.exchange('code')
-    await expect(client.saveDraft(segmentId, 'Text')).rejects.toThrow('source segment ID')
+    await expect(client.saveConfirmed(segmentId, 'Text')).rejects.toThrow('source segment ID')
     expect(post).toHaveBeenCalledTimes(1)
   })
 
-  it.each([
-    {
-      name: 'wrong language',
-      changes: { language: 'de' }
-    },
-    {
-      name: 'wrong workflow status',
-      changes: { status: 1 }
-    },
-    {
-      name: 'invalid record ID',
-      changes: { id: 0 }
-    },
-    {
-      name: 'blank text',
-      changes: { text: ' ' }
-    },
-    {
-      name: 'invalid origin',
-      changes: { origin: 5 }
-    },
-    {
-      name: 'invalid issue array',
-      changes: { validationIssues: null }
-    }
-  ])('rejects a draft response with $name', async ({ changes }) => {
-    const client = service()
-    await client.exchange('code')
-    post.mockResolvedValueOnce({
-      data: {
-        ...draft(),
-        ...changes
-      }
-    })
-    await expect(client.saveDraft(12001, 'Text')).rejects.toThrow('Invalid visual editor draft response')
-  })
-
-  it('keeps draft-save failures explicit without retrying or replacing editor credentials', async () => {
+  it.each([400, 403, 404, 409])('propagates confirmation HTTP %s without retrying or replacing editor credentials', async status => {
     const client = service()
     await client.exchange('code')
     const error = {
       response: {
-        status: 409,
+        status,
         data: null
       }
     }
     post.mockRejectedValueOnce(error)
-    await expect(client.saveDraft(12001, 'Text')).rejects.toBe(error)
+    await expect(client.saveConfirmed(12001, 'Text')).rejects.toBe(error)
     expect(post).toHaveBeenCalledTimes(2)
     expect(client.active).toBe(true)
   })
 
-  it('cancels a pending draft save and rejects a late response after closing', async () => {
+  it('cancels a pending confirmation and rejects a late response after closing', async () => {
     const client = service()
     await client.exchange('code')
-    let resolveSave:(value:{ data:IVisualEditorDraft }) => void
+    let resolveSave:(value:{ status:number }) => void
     post.mockImplementationOnce(() => new Promise(resolve => {
       resolveSave = resolve
     }))
-    const pending = client.saveDraft(12001, 'Text')
+    const pending = client.saveConfirmed(12001, 'Text')
     const cancelled = expect(pending).rejects.toHaveProperty('__CANCEL__', true)
     client.close()
-    resolveSave({ data: draft('Text') })
+    resolveSave({ status: 204 })
     await cancelled
     expect(client.active).toBe(false)
     expect(get).not.toHaveBeenCalled()

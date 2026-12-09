@@ -1,8 +1,8 @@
 import axios from 'axios'
 import { IPluginOptions } from '../interfaces/IPluginOptions'
 import { ISegmentInfo } from '../interfaces/ISegmentInfo'
-import { IVisualEditorDetails, IVisualEditorDraft, VisualEditorContext } from '../interfaces/IVisualEditor'
-import { getVisualEditorDraftError, VisualEditorService } from '../services/VisualEditorService'
+import { IVisualEditorDetails, VisualEditorContext } from '../interfaces/IVisualEditor'
+import { getVisualEditorTranslationError, VisualEditorService } from '../services/VisualEditorService'
 import { DOMTranslation, VisualEditorPreview } from './DOMTranslation'
 import { DOMExtensions } from './DOMExtensions'
 import { VisualEditorPanel } from './VisualEditorPanel'
@@ -18,7 +18,7 @@ interface EditorDraft {
   text:string
   savedText:string
   previewError:string | null
-  pendingRefresh:IVisualEditorDraft | null
+  pendingRefresh:boolean
   saving:Promise<boolean> | null
 }
 
@@ -45,7 +45,8 @@ export class VisualEditor {
   constructor (
     options:IPluginOptions,
     private readonly translator:DOMTranslation,
-    private readonly refreshTranslations:(language:string) => Promise<void>
+    private readonly refreshTranslations:(language:string) => Promise<void>,
+    private readonly onConfirmed:() => void
   ) {
     this.service = new VisualEditorService(options)
   }
@@ -58,7 +59,7 @@ export class VisualEditor {
     this.panel = new VisualEditorPanel(() => this.enabled, {
       close: () => this.requestClose(),
       edit: text => this.editDraft(text),
-      save: () => this.saveDraft(),
+      save: () => this.saveConfirmed(),
       discard: () => this.discardDraft(),
       exclude: () => this.excludeSelected(),
       include: text => this.includeText(text),
@@ -153,7 +154,7 @@ export class VisualEditor {
         text,
         savedText: text,
         previewError: null,
-        pendingRefresh: null,
+        pendingRefresh: false,
         saving: null
       }
       if (details.draftTranslation) this.previewDraft()
@@ -210,6 +211,11 @@ export class VisualEditor {
 
   private get hasUnsavedEdits () {
     return this.draft !== null && this.draft.text !== this.draft.savedText
+  }
+
+  private get needsConfirmation () {
+    return this.hasUnsavedEdits || (this.draft !== null && !this.draft.pendingRefresh &&
+      (this.draft.details.status !== 1 || this.draft.details.acceptedTranslation?.text !== this.draft.text))
   }
 
   public async excludeSelected ():Promise<boolean> {
@@ -335,10 +341,11 @@ export class VisualEditor {
     this.panel.setDraftState({
       text: this.draft.text,
       dirty: this.hasUnsavedEdits,
+      canConfirm: this.needsConfirmation,
       saving: this.draft.saving !== null || this.exclusionOperation !== null,
-      error: getVisualEditorDraftError(this.draft.text) || this.draft.previewError,
-      refreshOnly: this.draft.pendingRefresh !== null && !this.hasUnsavedEdits,
-      issues: this.draft.pendingRefresh?.validationIssues ?? this.draft.details.draftTranslation?.validationIssues ?? []
+      error: getVisualEditorTranslationError(this.draft.text) || this.draft.previewError,
+      refreshOnly: this.draft.pendingRefresh && !this.hasUnsavedEdits,
+      issues: this.draft.details.acceptedTranslation?.validationIssues ?? this.draft.details.draftTranslation?.validationIssues ?? []
     })
   }
 
@@ -360,17 +367,17 @@ export class VisualEditor {
     this.panel.setStatus(`Selected segment ${this.draft.details.id}. Unsaved changes discarded.`)
   }
 
-  public saveDraft ():Promise<boolean> {
+  public saveConfirmed ():Promise<boolean> {
     const draft = this.draft
     if (!this.enabled || !draft) return Promise.resolve(false)
     if (draft.saving) return draft.saving
-    const validationError = getVisualEditorDraftError(draft.text) || draft.previewError
+    const validationError = getVisualEditorTranslationError(draft.text) || draft.previewError
     if (validationError) {
       this.renderDraft()
-      this.panel.setStatus(`Cannot save the draft. ${validationError}`)
+      this.panel.setStatus(`Cannot confirm the translation. ${validationError}`)
       return Promise.resolve(false)
     }
-    if (!this.hasUnsavedEdits && !draft.pendingRefresh) return Promise.resolve(true)
+    if (!this.needsConfirmation && !draft.pendingRefresh) return Promise.resolve(true)
     draft.saving = this.performSave(draft).finally(() => {
       draft.saving = null
       if (this.draft === draft && this.enabled) this.renderDraft()
@@ -382,31 +389,35 @@ export class VisualEditor {
   private async performSave (draft:EditorDraft):Promise<boolean> {
     const segmentId = draft.details.id
     try {
-      if (draft.text !== draft.savedText) {
-        const saved = await this.service.saveDraft(segmentId, draft.text)
+      if (this.needsConfirmation) {
+        await this.service.saveConfirmed(segmentId, draft.text)
         if (!this.enabled || this.draft !== draft) return false
-        draft.pendingRefresh = saved
-        draft.text = saved.text
-        draft.savedText = saved.text
+        draft.pendingRefresh = true
+        draft.savedText = draft.text
+        this.onConfirmed()
+        this.preview.confirm(draft.text)
       }
       const details = await this.service.getSegment(segmentId)
       if (!this.enabled || this.draft !== draft) return false
-      draft.text = details.draftTranslation?.text ?? draft.savedText
+      if (details.status !== 1 || typeof details.acceptedTranslation?.text !== 'string') {
+        throw new Error('The confirmed translation is not available in segment details yet.')
+      }
+      this.preview.confirm(details.acceptedTranslation.text)
+      draft.text = details.acceptedTranslation.text
       draft.savedText = draft.text
       draft.details = details
-      draft.pendingRefresh = null
-      this.previewDraft()
+      draft.pendingRefresh = false
       this.panel.showSegment(details, draft.text)
       this.renderDraft()
-      this.panel.setStatus('Draft saved. It is not published; this page is showing an editor-only preview.')
+      this.panel.setStatus('Translation saved and confirmed.')
       this.emitSelection(details)
       return true
     }
     catch (error) {
       if (this.enabled && this.draft === draft) {
         this.fail(error, draft.pendingRefresh
-          ? 'Draft saved, but details could not be refreshed. Use Refresh details without saving again.'
-          : 'Cannot save the draft. Your unsaved text has been kept. Correct any validation issue or retry.')
+          ? 'Translation confirmed, but details could not be refreshed. Use Refresh details without saving again.'
+          : 'Cannot confirm the translation. Your unsaved text has been kept. Correct any validation issue or retry.')
       }
       return false
     }
@@ -422,7 +433,7 @@ export class VisualEditor {
       if (!this.enabled || generation !== this.selectionGeneration) return false
       if (choice === 'cancel') return false
       if (choice === 'save') {
-        const saved = await this.saveDraft()
+        const saved = await this.saveConfirmed()
         return saved && this.enabled && generation === this.selectionGeneration
       }
       this.discardDraft()

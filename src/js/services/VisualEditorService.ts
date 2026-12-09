@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { normalizeLanguageCode } from '../Common'
 import { IPluginOptions } from '../interfaces/IPluginOptions'
-import { IVisualEditorDetails, IVisualEditorDraft, IVisualEditorSegment, IVisualEditorSegmentsResponse, IVisualEditorSession, VisualEditorContext } from '../interfaces/IVisualEditor'
+import { IVisualEditorDetails, IVisualEditorSegment, IVisualEditorSegmentsResponse, IVisualEditorSession, VisualEditorContext } from '../interfaces/IVisualEditor'
 import { getWebsiteTranslationUrl } from './WebsiteService'
 import { TranslationMode } from '../enums/TranslationMode'
 import { ISegmentExclusions, validateExclusionTexts, validateSegmentExclusions } from './SegmentExclusions'
@@ -9,11 +9,11 @@ import { consumeVisualEditorCode } from './VisualEditorCode'
 
 export { consumeVisualEditorCode } from './VisualEditorCode'
 
-export const MAX_VISUAL_EDITOR_DRAFT_LENGTH = 5000
+export const MAX_VISUAL_EDITOR_TRANSLATION_LENGTH = 5000
 
-export function getVisualEditorDraftError (text:string):string | null {
+export function getVisualEditorTranslationError (text:string):string | null {
   if (typeof text !== 'string' || !text.trim()) return 'Enter a non-blank translation.'
-  if (text.length > MAX_VISUAL_EDITOR_DRAFT_LENGTH) return 'Translations cannot exceed 5,000 characters.'
+  if (text.length > MAX_VISUAL_EDITOR_TRANSLATION_LENGTH) return 'Translations cannot exceed 5,000 characters.'
   return null
 }
 
@@ -127,30 +127,18 @@ export class VisualEditorService {
     return data
   }
 
-  public async saveDraft (segmentId:number, text:string):Promise<IVisualEditorDraft> {
+  public async saveConfirmed (segmentId:number, text:string):Promise<void> {
     if (!Number.isSafeInteger(segmentId) || segmentId <= 0) {
       throw new Error('A source segment ID is required.')
     }
-    const validationError = getVisualEditorDraftError(text)
+    const validationError = getVisualEditorTranslationError(text)
     if (validationError) throw new Error(validationError)
-    const { data } = await axios.post<IVisualEditorDraft>(
-      `${this.websiteUrl}/visual-editor/segments/${segmentId}/draft`,
+    await axios.post<void>(
+      `${this.websiteUrl}/visual-editor/segments/${segmentId}/confirmed`,
       { text },
       this.requestOptions()
     )
     this.cancelSource.token.throwIfRequested()
-    if (!data || !Number.isSafeInteger(data.id) || data.id <= 0 ||
-      typeof data.text !== 'string' || getVisualEditorDraftError(data.text) ||
-      typeof data.language !== 'string' || normalizeLanguageCode(data.language) !== this.targetLanguage ||
-      data.status !== 0 || (data.origin !== 0 && data.origin !== 1) ||
-      !Array.isArray(data.validationIssues) || data.validationIssues.some(issue =>
-      !issue || typeof issue.ruleCode !== 'string' || typeof issue.message !== 'string' ||
-        typeof issue.sourceText !== 'string' || typeof issue.targetText !== 'string' ||
-        (typeof issue.severity !== 'string' && typeof issue.severity !== 'number')
-    )) {
-      throw new Error('Invalid visual editor draft response.')
-    }
-    return data
   }
 
   public async getExclusions ():Promise<ISegmentExclusions> {
