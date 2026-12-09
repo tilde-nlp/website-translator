@@ -1,5 +1,7 @@
 import { IExtractedTextElementInfo } from '../interfaces/IExtractedTextElementInfo'
 
+export type ObservableRoot = HTMLElement | ShadowRoot
+
 export class DOMExtensions {
   /**
    * Check if element can contain only text (no HTML tags)
@@ -61,11 +63,11 @@ export class DOMExtensions {
     return result
   }
 
-  public static selectObservableRoots () {
-    const roots: Node[] = []
+  public static selectObservableRoots ():ObservableRoot[] {
+    const roots:ObservableRoot[] = []
 
-    const collectRoots = (root: Document | ShadowRoot) => {
-      roots.push(root instanceof Document ? root.documentElement : root)
+    const collectRoots = (root:ObservableRoot) => {
+      roots.push(root)
 
       root.querySelectorAll('*').forEach(element => {
         if (element.shadowRoot) {
@@ -75,12 +77,13 @@ export class DOMExtensions {
 
       root.querySelectorAll('iframe').forEach(iframe => {
         if (DOMExtensions.canAccessIframe(iframe)) {
-          collectRoots(iframe.contentDocument)
+          const frameRoot = iframe.contentDocument.documentElement
+          if (frameRoot) collectRoots(frameRoot)
         }
       })
     }
 
-    collectRoots(document)
+    collectRoots(document.documentElement)
     return roots
   }
 

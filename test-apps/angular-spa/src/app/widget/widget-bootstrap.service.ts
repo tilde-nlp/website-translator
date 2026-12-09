@@ -6,7 +6,11 @@ interface WebsiteTranslatorApi {
   Options: {
     api: { clientId: string; url: string; websiteTranslationUrl?: string };
     debug: boolean;
-    translation: { languageUrlMode: 'push' | 'replace' | 'none' };
+    translation: {
+      dynamicContentDiscoveryDelayMs?: number;
+      languageUrlMode: 'push' | 'replace' | 'none';
+      mode: 'chunked' | 'single-batch' | 'word-count';
+    };
     ui: { toolbarPosition: string };
   };
   Initialize(): Promise<void>;
@@ -30,6 +34,8 @@ export class WidgetBootstrapService {
       widget.Options.api.clientId = widgetConfig.websiteId;
       widget.Options.api.url = widgetConfig.apiUrl;
       widget.Options.api.websiteTranslationUrl = widgetConfig.websiteTranslationUrl;
+      widget.Options.translation.mode = 'single-batch';
+      widget.Options.translation.dynamicContentDiscoveryDelayMs = 0;
       widget.Options.translation.languageUrlMode = 'none';
       widget.Options.ui.toolbarPosition = 'top';
       void widget.Initialize();

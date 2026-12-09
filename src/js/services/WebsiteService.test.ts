@@ -9,6 +9,7 @@ import WebsiteService from './WebsiteService'
 jest.mock('axios')
 
 const mockedPost = axios.post as jest.Mock
+const mockedGet = axios.get as jest.Mock
 const cancelToken = {} as CancelToken
 const tokenUrl = 'https://api.example/api/websitetranslationservice/translate/website/website-1/translate/widget-token'
 const batchUrl = 'https://api.example/api/websitetranslationservice/translate/website/website-1/translate/batch'
@@ -67,10 +68,107 @@ function translatableItem (
 describe('WebsiteService widget tokens', () => {
   beforeEach(() => {
     mockedPost.mockReset()
+    mockedGet.mockReset()
   })
 
   afterEach(() => {
     jest.restoreAllMocks()
+  })
+
+  it('reads exclusions with the existing batch token, origin, full URI, and lowercase language', async () => {
+    const exclusions = {
+      pageUrl: 'https://widget.example/page',
+      targetLanguage: 'lv',
+      texts: [{
+        text: 'Source',
+        textId: 'opaque-backend-identity'
+      }]
+    }
+    mockedPost
+      .mockResolvedValueOnce(tokenResponse('batch-token'))
+      .mockResolvedValueOnce(translationResponse())
+    mockedGet.mockResolvedValue({ data: exclusions })
+    const service = createService()
+    await expect(service.getSegmentExclusions(
+      'https://widget.example/page?campaign=one#section', 'LV', cancelToken
+    )).resolves.toEqual(exclusions)
+    await service.translate([{ text: 'Other' } as ITranslatableItem], 'lv', '/page', cancelToken)
+    expect(mockedPost.mock.calls.filter(call => call[0].startsWith(tokenUrl))).toHaveLength(1)
+    expect(mockedGet).toHaveBeenCalledWith(
+      'https://api.example/api/websitetranslationservice/translate/website/website-1/segment-exclusions',
+      {
+        cancelToken,
+        params: {
+          uri: 'https://widget.example/page?campaign=one#section',
+          language: 'lv'
+        },
+        headers: {
+          Authorization: 'Bearer batch-token',
+          'X-Origin': 'https://widget.example'
+        }
+      }
+    )
+  })
+
+  it('refreshes an unauthorized batch token once for exclusion reads', async () => {
+    mockedPost
+      .mockResolvedValueOnce(tokenResponse('old-token'))
+      .mockResolvedValueOnce(tokenResponse('new-token'))
+    mockedGet
+      .mockRejectedValueOnce({ response: { status: 401 } })
+      .mockResolvedValueOnce({
+        data: {
+          pageUrl: 'https://widget.example/page',
+          targetLanguage: 'lv',
+          texts: []
+        }
+      })
+    await createService().getSegmentExclusions('/page', 'lv', cancelToken)
+    expect(mockedGet).toHaveBeenCalledTimes(2)
+    expect(mockedGet.mock.calls[1][1].headers.Authorization).toBe('Bearer new-token')
+  })
+
+  it('rejects out-of-scope exclusion lists instead of applying them to another page', async () => {
+    mockedPost.mockResolvedValueOnce(tokenResponse('batch-token'))
+    mockedGet.mockResolvedValue({
+      data: {
+        pageUrl: 'https://widget.example/other',
+        targetLanguage: 'lv',
+        texts: []
+      }
+    })
+    await expect(createService().getSegmentExclusions('/page', 'lv', cancelToken))
+      .rejects.toThrow('another page')
+  })
+
+  it('keeps contiguous batch tags and source ordering for backend sid zero decisions', async () => {
+    const items = ['First', 'Excluded', 'Third'].map(text =>
+      translatableItem(document.createElement('p'), text)
+    )
+    mockedPost
+      .mockResolvedValueOnce(tokenResponse('batch-token'))
+      .mockResolvedValueOnce({
+        data: [{
+          translation: '<g3 sid="13">Trešais</g3>\n<g2 sid="0">Excluded</g2>\n<g1 sid="11">Pirmais</g1>'
+        }]
+      })
+    const result = await createService().translate(items, 'lv', '/page', cancelToken)
+    expect(mockedPost.mock.calls[1][1].texts[0].text).toBe('<g1>First</g1>\n<g2>Excluded</g2>\n<g3>Third</g3>')
+    expect(mockedPost.mock.calls[1][1].texts[0].meta.segments.map(item => item.id)).toEqual(['g1', 'g2', 'g3'])
+    expect(result).toEqual([
+      {
+        segmentId: 11,
+        translation: 'Pirmais'
+      },
+      {
+        segmentId: 0,
+        translation: 'Excluded'
+      },
+      {
+        segmentId: 13,
+        translation: 'Trešais'
+      }
+    ])
   })
 
   it('requests the translate scope and sends token and origin headers', async () => {

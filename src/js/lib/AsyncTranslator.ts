@@ -41,6 +41,7 @@ class AsyncTranslator {
   private crawlerDiscoveryCompleteDispatched: boolean
   private executionFailed: boolean
   private navigationGeneration: number
+  private hasSegmentExclusions = false
 
   constructor (
     private readonly websiteService:WebsiteService,
@@ -117,6 +118,15 @@ class AsyncTranslator {
     this.cancel()
   }
 
+  public async refreshExclusions (
+    targetLanguage:string,
+    processedTranslations:Map<string, IDomTranslation>,
+    availableLocales:string[]
+  ) {
+    processedTranslations.clear()
+    return await this.startTranslation(targetLanguage, processedTranslations, availableLocales, true)
+  }
+
   private async startTranslation (
     targetLanguage:string,
     processedTranslations: Map<string, IDomTranslation>,
@@ -147,6 +157,26 @@ class AsyncTranslator {
 
     const localCancelToken = (this.cancelToken = axios.CancelToken.source())
     const navigationGeneration = this.navigationGeneration
+
+    this.hasSegmentExclusions = false
+    if (this.pluginOptions.translation.mode !== TranslationMode.WORD_COUNT) {
+      try {
+        const exclusions = await this.websiteService.getSegmentExclusions(
+          window.location.href, targetLanguage, localCancelToken.token
+        )
+        if (!this.isExecutionCurrent(localCancelToken, navigationGeneration)) return
+        this.hasSegmentExclusions = exclusions.texts.length > 0
+      }
+      catch (error) {
+        if (!this.isExecutionCurrent(localCancelToken, navigationGeneration)) return
+        this.logger.error('Cannot load segment exclusions; translation has not started.')
+        this.onError({
+          ErrorCode: '',
+          ErrorMessage: 'Cannot load text exclusions. Retry translation before continuing.'
+        })
+        throw error
+      }
+    }
 
     this.domTranslator.applyUrlLocalization(targetLanguage)
 
@@ -276,8 +306,8 @@ class AsyncTranslator {
 
               const sourceItem = deduplicatedBatch.uniqueBatch[uniqueBatchIndex]
               const cacheKey = this.getTranslationCacheKey(sourceItem)
-              if (typeof translatedItem?.translation === 'string') {
-                this.translationCache.set(cacheKey, targetLanguage, translatedItem.translation)
+              if (typeof translatedItem?.translation === 'string' && translatedItem.segmentId !== 0) {
+                this.translationCache.set(cacheKey, targetLanguage, translatedItem)
               }
             })
           }
@@ -712,6 +742,8 @@ class AsyncTranslator {
   ) {
     this.logger.debug('Processing translations')
     sourceBatch.forEach((element, index) => {
+      // A zero ID is the backend's exclusion decision. Leave the original DOM untouched.
+      if (translatedBatch[index]?.segmentId === 0) return
       if (element.translatableItem.element) {
         this.domTranslator.setLanguage(element.translatableItem.element, targetLanguage)
       }
@@ -805,11 +837,9 @@ class AsyncTranslator {
       const cacheKey = this.getTranslationCacheKey(item)
       const cachedTranslation = this.translationCache.get(cacheKey, targetLanguage)
 
-      if (typeof cachedTranslation === 'string') {
-        resolvedTranslations[index] = {
-          segmentId: 0,
-          translation: cachedTranslation
-        }
+      if (!this.hasSegmentExclusions && cachedTranslation?.segmentId !== 0 &&
+        typeof cachedTranslation?.translation === 'string') {
+        resolvedTranslations[index] = { ...cachedTranslation }
         return
       }
 

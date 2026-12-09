@@ -18,6 +18,17 @@ npm --prefix test-apps/angular-spa start
 
 Open `http://localhost:4200`. Angular proxies `/dist/widget.js` to the widget server at `http://localhost:8030`, so local widget changes can be tested without copying its implementation into this app.
 
+The lab initializes the widget in `single-batch` mode with page title, meta description, Open Graph, Twitter, and regular route content. Selecting a target language reproduces mixed SEO and DOM discovery in one logical page translation.
+
+## Reproduce the mixed SEO batch failure
+
+1. Start the widget and Angular application as described above.
+2. Open `http://localhost:4200/home`.
+3. Open browser developer tools and filter Network requests by `translate/batch`.
+4. Select `Latviešu` from the widget language menu.
+
+Without the batch-separation fix, the request contains one `texts` document with `meta.seo` set to `false`. Its classifications include `PAGE_TITLE`, `META_DESCRIPTION`, `OG_TITLE`, `OG_DESCRIPTION`, `TWITTER_TITLE`, and `TWITTER_DESCRIPTION`, followed by regular DOM classifications. The local backend rejects this payload with HTTP 400.
+
 ## Widget configuration
 
 Edit `src/app/widget/widget.config.ts` to change the website ID, API URL, or widget script URL. Widget loading and initialization are centralized in `src/app/widget/widget-bootstrap.service.ts`.

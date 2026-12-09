@@ -13,6 +13,16 @@ import IWordCountPageReportRequest from '../interfaces/services/websiteService/I
 import IPageVisitRequest from '../interfaces/services/websiteService/IPageVisitRequest'
 import { normalizeLanguageCode } from '../Common'
 import { classifySegment } from '../lib/ContentClassifier'
+import { ISegmentExclusions, validateSegmentExclusions } from './SegmentExclusions'
+
+export function getWebsiteTranslationUrl (options:IPluginOptions) {
+  const configuredUrl = options.api.websiteTranslationUrl
+  const baseUrl = configuredUrl
+    ? configuredUrl.replace(/\/$/, '')
+    : `${options.api.url}/api/websitetranslationservice/translate/website`
+
+  return `${baseUrl}/${options.api.clientId}`
+}
 
 class WebsiteService {
     private pluginOptions:IPluginOptions
@@ -65,6 +75,23 @@ class WebsiteService {
       return await this.translateUsingGroupedDocument(batch, targetLanguage, pageUrl, cancelToken)
     }
 
+    async getSegmentExclusions (pageUrl:string, targetLanguage:string, cancelToken:CancelToken):Promise<ISegmentExclusions> {
+      const result = await this.withWidgetToken(WebsiteService.TRANSLATE_BATCH_SCOPE, token =>
+        axios.get<ISegmentExclusions>(`${getWebsiteTranslationUrl(this.pluginOptions)}/segment-exclusions`, {
+          cancelToken,
+          headers: {
+            Authorization: `Bearer ${token.accessToken}`,
+            'X-Origin': window.location.origin
+          },
+          params: {
+            uri: pageUrl,
+            language: normalizeLanguageCode(targetLanguage)
+          }
+        })
+      )
+      return validateSegmentExclusions(result.data, pageUrl, targetLanguage)
+    }
+
     async reportWordCountPage (segments: Array<string>, pageUrl:string, cancelToken: CancelToken) {
       const data:IWordCountPageReportRequest = {
         Uri: pageUrl,
@@ -87,7 +114,7 @@ class WebsiteService {
         language
       }
 
-      const url = `${this.getWebsiteTranslationUrl()}/page-visits`
+      const url = `${getWebsiteTranslationUrl(this.pluginOptions)}/page-visits`
 
       await this.postProtected(
         url,
@@ -100,17 +127,8 @@ class WebsiteService {
       return `${this.pluginOptions.api.clientId}:${scope}`
     }
 
-    private getWebsiteTranslationUrl () {
-      const configuredUrl = this.pluginOptions.api.websiteTranslationUrl
-      const baseUrl = configuredUrl
-        ? configuredUrl.replace(/\/$/, '')
-        : `${this.pluginOptions.api.url}/api/websitetranslationservice/translate/website`
-
-      return `${baseUrl}/${this.pluginOptions.api.clientId}`
-    }
-
     private async requestWidgetToken (scope:string) {
-      const url = `${this.getWebsiteTranslationUrl()}/translate/widget-token?scope=${encodeURIComponent(scope)}`
+      const url = `${getWebsiteTranslationUrl(this.pluginOptions)}/translate/widget-token?scope=${encodeURIComponent(scope)}`
       const response = await axios.post<IWidgetTokenResponse>(
         url,
         undefined,
@@ -163,10 +181,14 @@ class WebsiteService {
     }
 
     private async postProtected<T> (url:string, data:any, scope:string, cancelToken?:CancelToken) {
+      return await this.withWidgetToken(scope, token => this.postWithWidgetToken<T>(url, data, token, cancelToken))
+    }
+
+    private async withWidgetToken<T> (scope:string, request:(token:ICachedWidgetToken) => Promise<T>):Promise<T> {
       const token = await this.getWidgetToken(scope)
 
       try {
-        return await this.postWithWidgetToken<T>(url, data, token, cancelToken)
+        return await request(token)
       }
       catch (error) {
         if ((error as any)?.response?.status !== 401) {
@@ -175,7 +197,7 @@ class WebsiteService {
 
         this.invalidateWidgetToken(scope, token.accessToken)
         const refreshedToken = await this.getWidgetToken(scope)
-        return await this.postWithWidgetToken<T>(url, data, refreshedToken, cancelToken)
+        return await request(refreshedToken)
       }
     }
 
@@ -219,7 +241,7 @@ class WebsiteService {
         texts: texts
       }
 
-      const url = `${this.getWebsiteTranslationUrl()}/translate/batch`
+      const url = `${getWebsiteTranslationUrl(this.pluginOptions)}/translate/batch`
 
       return {
         url,

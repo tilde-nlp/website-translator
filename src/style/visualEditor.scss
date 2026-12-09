@@ -1,0 +1,97 @@
+.website-translator-visual-editor {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+  z-index: 2147483647;
+  padding: 16px;
+  border: 2px solid #a6354f;
+  border-radius: 6px;
+  background: white;
+  color: #17211d;
+  box-shadow: 0 4px 20px #0003;
+  font: 14px/1.5 Arial, sans-serif;
+
+  button {
+    display: block;
+    margin: 0;
+    padding: 6px 8px;
+    background-color: #a6354f;
+    border-color: #a6354f;
+    color: white;
+    cursor: pointer;
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+  }
+
+  textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-top: 8px;
+    padding: 8px;
+    resize: vertical;
+    font: inherit;
+    color: inherit;
+    border: 1px solid #a6354f;
+    border-radius: 3px;
+  }
+
+  .website-translator-visual-editor-actions,
+  .website-translator-visual-editor-decision {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .website-translator-visual-editor-decision {
+    padding-top: 8px;
+    border-top: 1px solid #a6354f;
+  }
+
+  .website-translator-visual-editor-header {
+    display: flex;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .website-translator-visual-editor-move {
+    flex: 1;
+    font-weight: bold;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+
+    &:active {
+      cursor: grabbing;
+    }
+  }
+
+  .website-translator-visual-editor-content {
+    min-height: 0;
+    overflow: auto;
+
+    &[hidden] {
+      display: none;
+    }
+  }
+
+  p {
+    width: auto;
+    max-width: 100%;
+    margin: 8px 0 16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}

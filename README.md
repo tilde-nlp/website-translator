@@ -128,6 +128,72 @@ Route navigation uses a **restore and reprocess** policy. The widget does not pr
 
 Translation strings are cached by source content, item type, attribute, and target language. Route changes retain this cache, so unchanged content can be reapplied without another translation API request. Explicit language changes start a fresh translation execution and clear the cache. Source-language and third-party-language routes only invalidate and restore widget state; they do not start widget translation observation.
 
+## Persistent text exclusions
+
+Exclusions are stored by the backend for a website, page, and target language, independently of visual-editor session expiry. They do not require HTML changes. Existing HTML-class and `translate="no"` exclusions still take precedence during DOM discovery.
+
+Before each translated page execution (including SPA navigation and language changes), the widget reads `GET /translate/website/{websiteId}/segment-exclusions` with `uri` set to the full page URL and a lowercase `language`. It reuses the widget token with `translate:batch` scope and the existing `X-Origin` header. The backend defines page identity (origin and path, ignoring query and fragment). If this read fails, translation does not start: the widget reports the error rather than treating the exclusions as empty. Word-count-only processing is unchanged.
+
+**Matching is backend-authoritative.** The widget does not compute or compare text hashes, normalize source text for exclusion matching, or filter requests approximately. Until a widget-authenticated batch exclusion-decision endpoint is available, all eligible texts are submitted to the ordinary translation API. The backend returns excluded texts unchanged with `segmentId: 0`, or `sid="0"` in tagged responses. The widget leaves these original DOM ranges and attributes untouched and does not expose them as editable persisted segments or store them in the translation cache. Tag numbering and response-to-source mapping remain unchanged.
+
+When a page/language scope has any exclusions, the widget bypasses **all translation-cache reads for that scope**, not only individual entries. This conservative fallback lets the backend decide which texts match, including case and whitespace variants and dynamically discovered content. Existing accepted cache entries remain stored. Scopes without exclusions retain their normal cache behavior.
+
+In the visual editor, select a persisted segment and use **Exclude source text**. The widget sends the exact source text from segment details, never the edited or rendered translation. The **Excluded texts** list remains available without a selected segment; **Include text again** removes an exclusion using its saved source text. Management calls use the editor bearer token:
+
+- `GET /translate/website/{websiteId}/visual-editor/segment-exclusions`
+- `POST` and `DELETE` on the same route, with `{ "texts": ["original source"] }`, accepting `204 No Content`.
+
+No page, language, or hash overrides are sent. Requests support 1–100 nonblank source texts, with read/edit permissions enforced by the backend. Unsaved edits prompt for Save/Discard/Cancel before actions that restart translation.
+
+Only after a successful management write does the widget clear its editor selection and restart the full page translation. This restores all occurrences, invalidates in-flight translation responses, reloads exclusions, and reprocesses eligible content under normal DOM discovery rules. Inclusion resumes normal translation, including accepted cache reuse when no exclusions remain. Loading and write failures are visible; failed writes do not change local exclusions or restart translation. If a write is acknowledged but refresh fails, **Refresh exclusions** retries reads and page translation without repeating the write. Closing or changing the session prevents late editor responses from changing the list; navigation/language changes similarly invalidate pending widget exclusion reads.
+
+**Deferred capability:** pre-request filtering of matching excluded texts requires the planned authoritative batch-decision API, returning one decision per input in order. No approximation is implemented in its absence. Backend persistence, permissions, and normalization remain backend responsibilities.
+
+## Visual editor: highlight and select translated text
+
+The visual editor is opt-in through an API-created session. Ordinary visitors do not get editor controls or editor requests.
+
+An administration UI or API client creates a session with an administration token using `POST /translate/website/{websiteId}/visual-editor/sessions` and `{ "pageUrl": "...", "targetLanguage": "lv" }`. Open the returned `editorUrl` on the registered website origin. **Never send the administration token to the website or widget.**
+
+On `Initialize()`, the widget removes `wt-editor-code` from the fragment with `history.replaceState`, preserving unrelated fragment parameters and browser history state. It exchanges the code once at `POST /translate/visual-editor/sessions/exchange`. Both routes use the configured website translation service base, including `api.websiteTranslationUrl` when set. The editor access token stays in memory, separate from ordinary widget tokens. The browser supplies `Origin`; editor requests do not use the widget's `X-Origin` header.
+
+If an SPA router restores the initial fragment during that request, the widget removes the code again before validating the session page. Real route changes still invalidate activation. Open an editor link in a new tab or perform a full page load: changing only the fragment on an already initialized page does not activate the editor.
+
+The widget translates into the session's target language through the existing translation pipeline. The editor inspector then supports:
+
+- Blue hover outlines around translated text ranges, including multiline text.
+- Click-to-select with a persistent amber outline. In editor mode, selecting translated link text does not follow the link.
+- Keyboard focus with Tab, selection with Enter/Space, and clearing with Escape.
+- Source text, accepted translation, draft translation, and workflow status loaded by the **source segment ID**, not by rendered text.
+- An editable translation field with immediate, editor-only page preview and an explicit **Save draft** button.
+- Open shadow-root and same-origin iframe text using the same translation wrappers. Attribute-only and invisible SEO records are not directly selectable in this step.
+
+After translation, the editor loads segment-list pages starting with `from=0&count=100`. The API returns `{ segments, hasMore, nextFrom }`. While `hasMore` is true, the widget requests `nextFrom` with the same count, even after an empty or partial page. Only `hasMore: false` ends pagination, with `nextFrom: null`. Records retain provider order and are deduplicated by source `segmentId`, keeping the first occurrence. Closing or changing the editing session cancels pending requests and prevents stale results from updating the inspector. Every click still requests `/visual-editor/segments/{segmentId}` directly, so newly translated segments can be selected independently of the list. Cached route translations preserve segment IDs.
+
+Drag the inspector's **Visual editor** title button to move it away from page content. The button also supports arrow keys (10 pixels per press, or 1 pixel with Shift). The inspector stays inside the viewport when moved, expanded, or resized. **Collapse** hides its contents while keeping the session and selected segment; **Expand** restores them. Collapsing does not end the session or stop segment selection.
+
+Clicking outside a selectable segment clears the selection, its outline, and the inspector details. Clicking inside the inspector preserves the selection. With unsaved edits, selecting another segment, clearing selection, or closing first offers **Save draft and continue**, **Discard and continue**, and **Cancel**. A failed save keeps the current selection and text. Clearing selection also prevents pending detail responses from restoring the previous segment.
+
+The edit field starts from the existing draft, otherwise the accepted translation. Existing drafts are previewed while selected. Previewing changes only the selected text range: it preserves existing inline elements, event handlers, source IDs, and accepted translation/cache data. Plain text is never inserted as executable HTML. For segments containing internal `<g>` or `<x>` markers, preserve their IDs and nesting; invalid markup is shown as an error instead of being applied. **Discard changes** returns to the saved draft preview, or to the accepted page content if there is no draft.
+
+If the host application replaces the inline structure while editing, previewing and saving are disabled. The widget keeps the edits for copying and warns to reload rather than overwriting new host components during restoration.
+
+**Save draft** calls `POST /translate/website/{websiteId}/visual-editor/segments/{sourceSegmentId}/draft` with `{ "text": "..." }` and the same editor bearer token. Text must be non-blank and no longer than 5,000 characters. Page and target language are session-scoped and are not sent in the body. The response `id` is a draft text-record ID, never a replacement for the source segment ID. After saving, the widget refetches source-segment details to refresh the accepted/draft objects, workflow status, and validation issues. Saving is serialized and the field is temporarily disabled while the save and refresh are pending.
+
+Save failures retain the unsaved field and preview, including HTTP 400, 404, 409, and 429 responses; error bodies are not assumed to have a fixed shape. No client version checks or automatic write retries are used. If the write succeeds but detail refresh fails, **Refresh details** retries only the read, not the write.
+
+While the editor is active, it follows newly inserted same-origin iframes and iframe document loads independently of translation completion, including frames inside existing open shadow roots or other same-origin frames. Replaced or detached documents lose their editor listeners; ending the session disconnects discovery and removes the iframe load listeners.
+
+The document emits `wt-editor-segment-selected` after selection details load and after saved-draft details are refreshed, with `{ websiteId, targetLanguage, segment }`, where `segment` is the details response. Clearing selection emits the same event with `detail: null`. Tokens and authorization codes are never included in these events.
+
+Closing the inspector, changing language, navigating to another route, or expiration ends editing and clears its credentials and outlines. Expired/unauthorized sessions require a newly created session; the widget does not redeem a code repeatedly or fall back to regular widget credentials for editor reads. Network failures are shown in the inspector; clicking a segment again retries its details request.
+
+Leaving the selection or ending the session restores the page content that was present before draft previewing. A full page unload warns about unsaved edits. Forced exits, such as expiration, authorization failure, navigation, or removal/retranslation of edited content, keep unsaved text in a read-only field so it can be copied before closing. Pending writes and reads are cancelled; late responses cannot reapply a preview or reactivate a closed session.
+
+Draft saves are **unpublished**. The regular anonymous widget continues to use accepted translations. Sending for review, confirmation/publishing, and translation-memory synchronization require the separate workflow action API and are not exposed by this widget step.
+
+Implementation is split between `VisualEditor` (session, selection, highlights, and document lifecycle), `VisualEditorService` (API access), and `VisualEditorPanel` (inspector rendering, dragging, collapse, and viewport positioning). Shared DOM-root discovery returns document elements and open shadow roots, including same-origin iframe roots, without relying on cross-realm `instanceof` checks.
+
 # Browser support
 
 <!--

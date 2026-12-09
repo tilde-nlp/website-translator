@@ -35,6 +35,12 @@ const TEXT_MARKER_END_TAG = `${WEBSITE_TRANSLATOR_PREFIX}-TXT-E`
 
 const PREFETCH_VIEWPORTS_AHEAD = 3
 
+export interface VisualEditorPreview {
+  element:HTMLElement
+  update:(text:string) => void
+  restore:() => void
+}
+
 class DOMTranslation {
   private translatedSegments: Map<Node, ITranslatedSegment>
   private translatableParentElements: Set<Node>
@@ -63,13 +69,15 @@ class DOMTranslation {
   private singleBatchDiscoveryStopTimer: ReturnType<typeof setTimeout> | null
   private watchContentFrameHandle: number | null
   private isExecutionCurrent: (() => boolean) | null
+  private visualEditorEnabled = false
 
   constructor (
     pluginOptions: IPluginOptions,
     onTranslationEnter: EventListenerOrEventListenerObject,
     onTranslationLeave: EventListenerOrEventListenerObject,
 
-    seoTool: SearchEngineOptimization
+    seoTool: SearchEngineOptimization,
+    private readonly onTranslationClick: EventListenerOrEventListenerObject = null
   ) {
     this.onTranslationEnter = onTranslationEnter
     this.onTranslationLeave = onTranslationLeave
@@ -229,7 +237,7 @@ class DOMTranslation {
    */
   public selectSegmentInformation (focusedElement:HTMLElement): ISegmentInfo {
     let currentElement:HTMLElement = focusedElement
-    let translationStartMarker: HTMLElement
+    let translationStartMarker: HTMLElement = null
     let translationEndMarker: HTMLElement
     let startMarkerFound = false
 
@@ -237,6 +245,9 @@ class DOMTranslation {
     while (currentElement !== null && !startMarkerFound) {
       let sibling = currentElement
       while (sibling !== null && !startMarkerFound) {
+        if (sibling.nodeName === TEXT_MARKER_END_TAG) {
+          return null
+        }
         if (sibling.nodeName === TEXT_MARKER_START_TAG) {
           startMarkerFound = true
           translationStartMarker = sibling
@@ -258,9 +269,9 @@ class DOMTranslation {
         translationEndMarker = translationEndMarker.nextSibling as HTMLElement
       }
 
-      const translatedSegment = this.translatedSegments.get(translationStartMarker)
+      const translatedSegment = this.translatedSegments?.get(translationStartMarker)
 
-      if (!translatedSegment) {
+      if (!translatedSegment || !translationEndMarker) {
         return null
       }
 
@@ -277,6 +288,138 @@ class DOMTranslation {
         translatedRange: range
       }
       return result
+    }
+  }
+
+  public setVisualEditorEnabled (enabled:boolean) {
+    this.visualEditorEnabled = enabled
+    DOMExtensions.selectObservableRoots().forEach(root => {
+      root.querySelectorAll<HTMLElement>(RAW_TEXT_NODE_WRAPPER_TAG).forEach(wrapper => {
+        this.configureEditorWrapper(wrapper)
+      })
+    })
+  }
+
+  public createVisualEditorPreview (segment:ISegmentInfo):VisualEditorPreview {
+    const range = segment.translatedRange
+    const start = range.startContainer.childNodes[range.startOffset] as HTMLElement
+    const end = range.endContainer.childNodes[range.endOffset - 1] as HTMLElement
+    const record = this.translatedSegments?.get(start)
+    if (!start || !end || start.parentNode !== end.parentNode || start.nodeName !== TEXT_MARKER_START_TAG ||
+      end.nodeName !== TEXT_MARKER_END_TAG || !record || record.segmentId !== segment.segmentId) {
+      throw new Error('The selected segment is no longer available. Select it again.')
+    }
+    const source = DOMExtensions.stringToElement(record.source)
+    const expectedTags = [...source.querySelectorAll('g, x')]
+    const standaloneIds = new Set(expectedTags.filter(tag => tag.localName === 'x').map(tag => tag.getAttribute('id')))
+    const tagNames = new Map(expectedTags.map(tag => [tag.getAttribute('id'), tag.localName]))
+    const inlineNodes = new Map<string, { element:Element; parent:Node | null }>()
+    const serialize = (node:Node):string => {
+      if (node.nodeType === Node.TEXT_NODE) return this.serializeTextToXML(node.textContent)
+      if (node.nodeType === Node.COMMENT_NODE) return ''
+      if (node.nodeType !== Node.ELEMENT_NODE) throw new Error('The selected segment contains unsupported content.')
+      const element = node as Element
+      if (element.nodeName === RAW_TEXT_NODE_WRAPPER_TAG) return [...element.childNodes].map(serialize).join('')
+      const id = element.getAttribute(ATTR_ELEMENT_ID)
+      const tag = tagNames.get(id)
+      if (!tag) throw new Error('The selected segment structure changed. Translate the page again before editing it.')
+      if (inlineNodes.has(id)) throw new Error('The selected segment contains duplicate inline IDs.')
+      inlineNodes.set(id, {
+        element,
+        parent: element.parentNode
+      })
+      return tag === 'x'
+        ? `<x id="${id}"/>`
+        : `<g id="${id}">${[...element.childNodes].map(serialize).join('')}</g>`
+    }
+    let acceptedMarkup = ''
+    for (let node = start.nextSibling; node && node !== end; node = node.nextSibling) acceptedMarkup += serialize(node)
+    if (inlineNodes.size !== expectedTags.length) throw new Error('The selected segment structure changed. Translate the page again before editing it.')
+    const structureMatches = () => {
+      const visited = new Set<string>()
+      const matches = (node:Node):boolean => {
+        if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) return true
+        if (node.nodeType !== Node.ELEMENT_NODE) return false
+        const element = node as Element
+        if (element.nodeName === RAW_TEXT_NODE_WRAPPER_TAG) return [...element.childNodes].every(matches)
+        const id = element.getAttribute(ATTR_ELEMENT_ID)
+        const original = inlineNodes.get(id)
+        if (!original || original.element !== element || original.parent !== element.parentNode) return false
+        visited.add(id)
+        return standaloneIds.has(id) || [...element.childNodes].every(matches)
+      }
+      for (let node = start.nextSibling; node && node !== end; node = node.nextSibling) {
+        if (!matches(node)) return false
+      }
+      return visited.size === inlineNodes.size
+    }
+    const signature = (element:Element) => `${element.localName}:${element.getAttribute('id')}:${element.parentElement.getAttribute('id') || ''}`
+    const expected = new Set(expectedTags.map(signature))
+    let changed = false
+    const apply = (target:HTMLElement) => {
+      this.mutationObserver.usingPause(() => {
+        for (let node:Node = start.nextSibling; node && node !== end;) {
+          const next = node.nextSibling
+          this.unwrapTextNodes(node as HTMLElement, standaloneIds)
+          node = next
+        }
+        this.replaceTextContent(start, target.firstChild, true, false)
+      })
+    }
+    return {
+      element: start,
+      update: (text:string) => {
+        if (!this.visualEditorEnabled || !start.isConnected || !end.isConnected ||
+          this.translatedSegments.get(start) !== record) {
+          throw new Error('The selected segment is no longer available. Select it again.')
+        }
+        if (!structureMatches()) throw new Error('The page changed this segment. Copy your edits and reload before editing again.')
+        const markup = expectedTags.length > 0
+          ? text
+          : text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        const target = DOMExtensions.stringToElement(markup)
+        const tags = [...target.querySelectorAll('*')]
+        const walker = target.ownerDocument.createTreeWalker(target, NodeFilter.SHOW_ALL)
+        let unsupportedNode = false
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) {
+            unsupportedNode = true
+            break
+          }
+        }
+        if (target.localName !== 'span' || unsupportedNode || tags.length !== expectedTags.length ||
+          new Set(tags.map(signature)).size !== expected.size ||
+          tags.some(tag => !expected.has(signature(tag)) || tag.attributes.length !== 1 ||
+            !tag.hasAttribute('id') || (tag.localName === 'x' && tag.childNodes.length > 0))) {
+          throw new Error('Keep the original <g> and <x> markers, their IDs, and nesting. Escape & as &amp; in marked-up text.')
+        }
+        changed = true
+        apply(target)
+      },
+      restore: () => {
+        if (!changed || !start.isConnected || !end.isConnected || this.translatedSegments?.get(start) !== record) return
+        if (!structureMatches()) throw new Error('The page changed the edited segment structure.')
+        apply(DOMExtensions.stringToElement(acceptedMarkup))
+        changed = false
+      }
+    }
+  }
+
+  private configureEditorWrapper (wrapper:HTMLElement) {
+    if (!this.onTranslationClick) return
+    wrapper.removeEventListener('focus', this.onTranslationEnter)
+    wrapper.removeEventListener('blur', this.onTranslationLeave)
+    wrapper.removeEventListener('keydown', this.onTranslationClick, true)
+    if (this.visualEditorEnabled) {
+      wrapper.tabIndex = 0
+      wrapper.setAttribute('role', 'button')
+      wrapper.addEventListener('focus', this.onTranslationEnter)
+      wrapper.addEventListener('blur', this.onTranslationLeave)
+      wrapper.addEventListener('keydown', this.onTranslationClick, true)
+    }
+    else {
+      wrapper.removeAttribute('tabindex')
+      wrapper.removeAttribute('role')
     }
   }
 
@@ -666,7 +809,8 @@ class DOMTranslation {
    *
    * @param {HTMLElement} element
    */
-  private unwrapTextNodes (element:HTMLElement) {
+  private unwrapTextNodes (element:HTMLElement, excludedIds?:ReadonlySet<string>) {
+    if (element.nodeType === Node.ELEMENT_NODE && excludedIds?.has(element.getAttribute(ATTR_ELEMENT_ID))) return
     if (element.nodeName === RAW_TEXT_NODE_WRAPPER_TAG) {
       this.unwrapTextNode(element)
     }
@@ -674,6 +818,11 @@ class DOMTranslation {
       const textWrappers = [...element.querySelectorAll(RAW_TEXT_NODE_WRAPPER_TAG)]
 
       textWrappers.forEach(wrapper => {
+        if (excludedIds?.size) {
+          for (let parent = wrapper.parentElement; parent && parent !== element; parent = parent.parentElement) {
+            if (excludedIds.has(parent.getAttribute(ATTR_ELEMENT_ID))) return
+          }
+        }
         this.unwrapTextNode(wrapper as HTMLElement)
       })
     }
@@ -689,6 +838,9 @@ class DOMTranslation {
 
     wrapper.removeEventListener('mouseenter', this.onTranslationEnter)
     wrapper.removeEventListener('mouseleave', this.onTranslationLeave)
+    if (this.onTranslationClick) {
+      wrapper.removeEventListener('click', this.onTranslationClick, true)
+    }
 
     wrapper.remove()
   }
@@ -835,6 +987,10 @@ class DOMTranslation {
     if (registerEvents) {
       wrapper.addEventListener('mouseenter', this.onTranslationEnter)
       wrapper.addEventListener('mouseleave', this.onTranslationLeave)
+      if (this.onTranslationClick) {
+        wrapper.addEventListener('click', this.onTranslationClick, true)
+        this.configureEditorWrapper(wrapper)
+      }
     }
     const nextSibling = element.nextSibling
     const parentElement = element.parentElement
@@ -957,7 +1113,7 @@ class DOMTranslation {
    * @param sourceElement first element that text needs to be replaced in source html
    * @param targetElement first element that text needs to be replaced in target html
    */
-  private replaceTextContent (sourceElement:Node, targetElement:Node, wrapText: boolean) {
+  private replaceTextContent (sourceElement:Node, targetElement:Node, wrapText: boolean, preserveStandaloneSpacing = true) {
     this.reorderSourceNodesAsInTarget(sourceElement, targetElement)
 
     const sourceParent = sourceElement.parentElement
@@ -1006,14 +1162,14 @@ class DOMTranslation {
           if (targetElement.nodeType === Node.TEXT_NODE) {
             // If source text had leading or trailing whitespaces, add them
             if (
-              targetElement.nextSibling &&
+              preserveStandaloneSpacing && targetElement.nextSibling &&
               (targetElement.nextSibling as HTMLElement).localName === TranslatableTagNameType.STANDALONE
             ) {
               const trailingSpaces = sourceElement.textContent.match(/(\s*)$/)[0]
               sourceElement.textContent = targetElement.textContent + trailingSpaces
             }
             else if (
-              targetElement.previousSibling &&
+              preserveStandaloneSpacing && targetElement.previousSibling &&
               (targetElement.previousSibling as HTMLElement).localName === TranslatableTagNameType.STANDALONE
             ) {
               const leadingSpaces = sourceElement.textContent.match(/^(\s*)/)[0]
@@ -1051,7 +1207,7 @@ class DOMTranslation {
         else {
           // Non text nodes
           if (sourceElement.childNodes[0] && targetElement.childNodes[0]) {
-            this.replaceTextContent(sourceElement.childNodes[0], targetElement.childNodes[0], wrapText)
+            this.replaceTextContent(sourceElement.childNodes[0], targetElement.childNodes[0], wrapText, preserveStandaloneSpacing)
           }
           else if (sourceElement.childNodes.length === 1) {
             // This is alignment + tag problem where translated tag does not have text content

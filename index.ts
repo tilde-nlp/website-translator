@@ -42,6 +42,8 @@ import { ITranslationError } from './src/js/interfaces/ITranslationError'
 import IWebsiteConfiguration from './src/js/interfaces/services/websiteService/IWebsiteConfiguration'
 import { NavigationObserver } from './src/js/lib/NavigationObserver'
 import { PageVisitAnalytics } from './src/js/lib/PageVisitAnalytics'
+import { VisualEditor } from './src/js/lib/VisualEditor'
+import { consumeVisualEditorCode } from './src/js/services/VisualEditorService'
 const pluginVersion = require('./src/js/PluginVersion')
 
 const STORAGE_KEY_AUTOTRANSLATE = 'website-translator-autotranslate-system'
@@ -116,6 +118,7 @@ let logger: Logger = null
 let navigationObserver: NavigationObserver
 let pageVisitAnalytics: PageVisitAnalytics
 let seoRefreshFrameHandle: number = null
+let visualEditor: VisualEditor
 
 const allTranslations = new Map<string, IDomTranslation>()
 
@@ -139,6 +142,10 @@ let originalPageLanguageAttribute = null
 let originalPageLanguageAttributeSaved = false
 
 function translationEnter (e:MouseEvent) {
+  if (visualEditor?.enabled) {
+    visualEditor.hover(e.currentTarget as HTMLElement)
+    return
+  }
   const tooltip = document.querySelector('.website-translator-tooltip') as HTMLElement
 
   const element = e.target as HTMLElement
@@ -231,6 +238,10 @@ function translationEnter (e:MouseEvent) {
 }
 
 function translationLeave (event) {
+  if (visualEditor?.enabled) {
+    visualEditor.leave()
+    return
+  }
   if (translationEnterHold) {
     clearTimeout(translationEnterHold)
     sentenceHightlight.removeSentenceHighlight()
@@ -331,6 +342,7 @@ function setTranslationProgress (progress: number) {
 }
 
 function cancel () {
+  visualEditor?.clearSelection()
   const widgetContainer = document.querySelector('.website-translator')
   if (widgetContainer) {
     const restoreControl = widgetContainer.querySelector('.restore-button')
@@ -354,6 +366,7 @@ function cancel () {
 }
 
 async function translate (language:string): Promise<any> {
+  visualEditor?.languageChanged(language)
   const isWordCountMode = pluginOptions.translation.mode === TranslationMode.WORD_COUNT
   const isDefaultLanguage = language === pluginOptions.sourceLanguage || language === pluginOptions.currentLanguage
   const nextLanguageIsThirdParty = pluginOptions.translation.thirdPartyTranslationLanguages.includes(language)
@@ -852,6 +865,7 @@ async function Translate (languageCode: string) {
  * Cancel translation and restore page to original translation
  */
 function CancelAndRestore () {
+  visualEditor?.end('Translation was restored. Open a new editor session to continue editing.')
   if (!pluginInitializationComplete) {
     logger.error('Plugin has not completed its initialization')
     return
@@ -860,6 +874,7 @@ function CancelAndRestore () {
 }
 
 function handleNavigation () {
+  visualEditor?.end('The page changed. Open a new editor session for this page.')
   const language = targetLanguage.value
   const isWordCountMode = pluginOptions.translation.mode === TranslationMode.WORD_COUNT
   const isWidgetTranslation = language !== pluginOptions.sourceLanguage &&
@@ -916,6 +931,7 @@ function changeLanguage (language:string) {
  */
 async function Initialize () {
   if (!pluginInitializationHappened) {
+    const editorCode = consumeVisualEditorCode()
     logger = new Logger(pluginOptions.debug, 'WebTranslateWidget')
 
     logger.debug('Initializing plugin')
@@ -987,8 +1003,13 @@ async function Initialize () {
       pluginOptions,
       translationEnter,
       translationLeave,
-      seoTool
+      seoTool,
+      (event:MouseEvent | KeyboardEvent) => visualEditor?.select(event)
     )
+    visualEditor = new VisualEditor(pluginOptions, domTranslator, language =>
+      translationHelper.refreshExclusions(language, allTranslations, availableLocales)
+    )
+    const editorLanguage = editorCode !== null ? await visualEditor.activate(editorCode) : null
     translationHelper = new AsyncTranslator(
       websiteService,
       pluginOptions,
@@ -1031,7 +1052,10 @@ async function Initialize () {
 
     createLanguageMenu()
     seoTool.applyLinkedPages(null, availableLocales)
-    if (pluginOptions.translation.mode === TranslationMode.WORD_COUNT) {
+    if (editorLanguage) {
+      await translate(editorLanguage)
+    }
+    else if (pluginOptions.translation.mode === TranslationMode.WORD_COUNT) {
       await translate(pluginOptions.sourceLanguage)
     }
     else {
