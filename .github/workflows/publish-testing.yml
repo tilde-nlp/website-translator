@@ -30,7 +30,8 @@ jobs:
 
       - name: Set unique testing version
         run: |
-          npm version "8.0.0-testing.${GITHUB_RUN_NUMBER}" --no-git-tag-version
+          BASE_VERSION=$(node -p "require('./package.json').version.split('-')[0]")
+          npm version "${BASE_VERSION}-testing.${GITHUB_RUN_NUMBER}" --no-git-tag-version
           VERSION=$(node -p "require('./package.json').version")
           echo "PACKAGE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "Publishing testing version: $VERSION"
