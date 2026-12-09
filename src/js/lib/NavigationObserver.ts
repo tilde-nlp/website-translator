@@ -1,3 +1,5 @@
+import { removeVisualEditorCode } from '../services/VisualEditorCode'
+
 export class NavigationObserver {
   private currentRoute: string
   private readonly originalPushState: History['pushState']
@@ -6,9 +8,9 @@ export class NavigationObserver {
   private readonly replaceState: History['replaceState']
 
   constructor (private readonly onNavigate: () => void) {
-    this.currentRoute = this.getCurrentRoute()
     this.originalPushState = window.history.pushState
     this.originalReplaceState = window.history.replaceState
+    this.currentRoute = this.getCurrentRoute()
 
     this.pushState = (...args) => {
       this.originalPushState.apply(window.history, args)
@@ -39,16 +41,17 @@ export class NavigationObserver {
 
   public updateUrl (url: string, mode: 'push' | 'replace') {
     const nextUrl = new URL(url, window.location.href)
+    removeVisualEditorCode(nextUrl)
     const nextRoute = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`
     if (nextRoute === this.currentRoute) {
       return
     }
 
     if (mode === 'replace') {
-      this.originalReplaceState.call(window.history, {}, '', url)
+      this.originalReplaceState.call(window.history, {}, '', nextUrl.href)
     }
     else {
-      this.originalPushState.call(window.history, {}, '', url)
+      this.originalPushState.call(window.history, {}, '', nextUrl.href)
     }
     this.currentRoute = this.getCurrentRoute()
   }
@@ -64,6 +67,10 @@ export class NavigationObserver {
   }
 
   private getCurrentRoute () {
-    return `${window.location.pathname}${window.location.search}${window.location.hash}`
+    const url = new URL(window.location.href)
+    if (removeVisualEditorCode(url) !== null) {
+      this.originalReplaceState.call(window.history, window.history.state, '', url.href)
+    }
+    return `${url.pathname}${url.search}${url.hash}`
   }
 }

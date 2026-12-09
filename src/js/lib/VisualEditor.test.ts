@@ -6,6 +6,7 @@ import { DOMTranslation } from './DOMTranslation'
 import { VisualEditor } from './VisualEditor'
 import { TranslationMode } from '../enums/TranslationMode'
 import { VisualEditorService } from '../services/VisualEditorService'
+import { NavigationObserver } from './NavigationObserver'
 
 jest.mock('axios')
 
@@ -166,6 +167,26 @@ describe('Visual editor hover and selection', () => {
   function wrapper (id:string) {
     return document.querySelector<HTMLElement>(`#${id} tmt-wtw-raw-txt`)
   }
+
+  it('keeps an activated editor open when the host restores only its consumed code', async () => {
+    await current.editor.activate('one-time')
+    const observer = new NavigationObserver(() =>
+      current.editor.end('The page changed. Open a new editor session for this page.')
+    )
+    try {
+      window.history.replaceState({ host: true }, '', '/page#wt-editor-code=one-time')
+      expect(current.editor.enabled).toBe(true)
+      expect(window.location.hash).toBe('')
+      expect(post).toHaveBeenCalledTimes(1)
+
+      window.history.pushState(null, '', '/next')
+      expect(current.editor.enabled).toBe(false)
+      expect(document.body.textContent).toContain('The page changed.')
+    }
+    finally {
+      observer.dispose()
+    }
+  })
 
   function input (text:string) {
     const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Draft translation"]')

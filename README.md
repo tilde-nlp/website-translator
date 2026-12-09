@@ -159,6 +159,8 @@ On `Initialize()`, the widget removes `wt-editor-code` from the fragment with `h
 
 If an SPA router restores the initial fragment during that request, the widget removes the code again before validating the session page. Real route changes still invalidate activation. Open an editor link in a new tab or perform a full page load: changing only the fragment on an already initialized page does not activate the editor.
 
+After initialization, the navigation observer also removes restored `wt-editor-code` parameters with `history.replaceState`, preserving host history state and unrelated fragment parameters. Credential-only restoration does not count as navigation, end an active editor session, or exchange the code again. Changes to the actual path, query, or remaining fragment still end editing and restart the normal route lifecycle.
+
 The widget translates into the session's target language through the existing translation pipeline. The editor inspector then supports:
 
 - Blue hover outlines around translated text ranges, including multiline text.
