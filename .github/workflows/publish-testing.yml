@@ -1,6 +1,9 @@
 name: Publish Testing Package
 
 on:
+  push:
+    branches:
+      - main-v2
   workflow_dispatch:
 
 concurrency:
